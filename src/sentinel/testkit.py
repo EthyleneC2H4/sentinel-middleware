@@ -45,6 +45,7 @@ def render_config_yaml(
     ratelimit_enabled: bool = True,
     sandbox_backend: str = "restricted_subprocess",
     max_iterations: int = 3,
+    observability_enabled: bool = False,
 ) -> str:
     return f"""
 profile: {profile}
@@ -77,6 +78,8 @@ llm:
 sandbox:
   backend: {sandbox_backend}
   workspace_root: {tmp_path}/ws
+observability:
+  enabled: {str(observability_enabled).lower()}
 tenants:
   - name: t1
     users:

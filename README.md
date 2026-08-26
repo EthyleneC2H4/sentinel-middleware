@@ -117,6 +117,21 @@ uv run python -m sentinel.seceval --data-dir data/raw --backend rules|ml|hybrid
 配置切换：config `guardrail.backend: rules|ml|hybrid`（hybrid=规则∪ML 并集）；
 网关入站（检查点 a）与工具参数（检查点 b）同时生效。
 
+### 可观测性（OTel 追踪，可选依赖）
+
+`uv sync --extra otel` 后在 config 打开即生效，每层中间件产出一个子 span
+（`sentinel.AuthMiddleware` 等），属性带应用层 trace_id：
+
+```yaml
+observability:
+  enabled: true
+  service_name: sentinel
+  otlp_endpoint: http://localhost:4318/v1/traces   # collector 停机不阻塞请求
+```
+
+otel 缺失或未启用时全链路 no-op（零开销直通，测试不依赖它）；导出走
+BatchSpanProcessor 异步批处理，collector 死亡不影响请求路径。
+
 **local 后端已知缺口表**（如实声明，`ExecResult.net_enforced/mem_enforced` 字段同步暴露）：
 
 | 能力 | restricted_subprocess (local) | docker |

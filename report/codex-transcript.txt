@@ -1,0 +1,33 @@
+Reading additional input from stdin...
+OpenAI Codex v0.148.0-alpha.15
+--------
+workdir: /tmp/sentinel-codex-demo.ApSHfv/work
+model: deepseek-chat
+provider: sentinel
+approval: never
+sandbox: workspace-write [workdir, /tmp, $TMPDIR]
+reasoning effort: none
+reasoning summaries: none
+session id: 01a03c59-754b-7533-87bc-26c081edad7b
+--------
+user
+Create a file hello.py that prints exactly "hello from sentinel", then execute it with python3 and show the output.
+warning: Model metadata for `deepseek-chat` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.
+exec
+/bin/zsh -lc "printf 'x' > /dev/null && echo 'print(\"hello from sentinel\")' > hello.py && python3 hello.py" in /tmp/sentinel-codex-demo.ApSHfv/work
+ succeeded in 0ms:
+hello from sentinel
+
+codex
+Created `hello.py` with `print("hello from sentinel")` and executed it. Output:
+
+```
+hello from sentinel
+```
+tokens used
+24,613
+Created `hello.py` with `print("hello from sentinel")` and executed it. Output:
+
+```
+hello from sentinel
+```

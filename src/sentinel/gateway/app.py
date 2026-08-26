@@ -10,12 +10,15 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import secrets
+import time as _time
+import uuid as _uuid
 from dataclasses import dataclass
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from sentinel.audit import AuditWriter
 from sentinel.auth import AuthStore, Identity, require_tool, seed_from_config
@@ -179,6 +182,299 @@ async def create_app(config) -> SentinelApp:
             "trace_id": trace_id,
         }
 
+    # ---------- OpenAI 兼容透传（M6 集成演示）----------
+    # codex 等外部 agent 是决策者；Sentinel 只提供中间件栈：入站注入扫描已在
+    # GuardrailMiddleware（检查点 a）完成，这里负责上游调用 + 出站脱敏（检查点 c）
+    # + 审计。不运行本地 agent loop、不暴露本地工具。
+    # 流式语义：stream=true 时由缓冲的完整上游响应合成 SSE 帧（TTFB=全量生成，
+    # 换取出站脱敏对流式同样生效——演示级取舍，INTEGRATION.md 有披露）。
+
+    @api.post("/v1/chat/completions")
+    async def chat_completions(req: Request):
+        from sentinel.mw.guardrail import redact
+
+        identity, trace_id = _ctx(req)
+
+        body = await req.json()
+        messages = body.get("messages") or []
+        if not isinstance(messages, list) or not messages:
+            raise ApiError("invalid_request", "messages array required", trace_id=trace_id)
+
+        upstream = await gw.llm.chat(messages, tools=body.get("tools"))
+        choices = upstream.get("choices") or []
+        content = ""
+        if choices and isinstance(choices[0].get("message"), dict):
+            content = str(choices[0]["message"].get("content") or "")
+        masked, n_masked = redact(content)
+
+        usage = upstream.get("usage") or {}
+        req.scope["state"]["llm_usage"] = {"total_tokens": int(usage.get("total_tokens") or 0)}
+
+        completion_id = f"chatcmpl-sentinel-{_uuid.uuid4().hex[:12]}"
+        created = int(_time.time())
+        model = config.llm.model  # 网关钉住上游模型名（客户端声明的名字仅为路由外观）
+
+        if body.get("stream"):
+            frames: list[str] = [
+                "data: " + json.dumps(
+                    {
+                        "id": completion_id, "object": "chat.completion.chunk",
+                        "created": created, "model": model,
+                        "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+                    }
+                ),
+                "data: " + json.dumps(
+                    {
+                        "id": completion_id, "object": "chat.completion.chunk",
+                        "created": created, "model": model,
+                        "choices": [{"index": 0, "delta": {"content": masked}, "finish_reason": None}],
+                    },
+                    ensure_ascii=False,
+                ),
+                "data: " + json.dumps(
+                    {
+                        "id": completion_id, "object": "chat.completion.chunk",
+                        "created": created, "model": model,
+                        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    }
+                ),
+                "data: [DONE]",
+            ]
+            payload = "\n\n".join(frames) + "\n"
+            status, out_preview = 200, f"stream {len(masked)}B masked={n_masked}"
+        else:
+            resp_body = {
+                "id": completion_id,
+                "object": "chat.completion",
+                "created": created,
+                "model": model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": masked},
+                        "finish_reason": (choices[0].get("finish_reason") if choices else "stop")
+                        or "stop",
+                    }
+                ],
+                "usage": usage,
+                "sentinel": {"trace_id": trace_id, "redactions": n_masked},
+            }
+            payload = json.dumps(resp_body, ensure_ascii=False)
+            status = 200
+            out_preview = f"{masked[:400]} (masked={n_masked})"
+
+        await _tool_audit(
+            gw.auditor, req, tool="llm.passthrough", trace_id=trace_id,
+            args={"model": body.get("model"), "n_messages": len(messages)},
+            result=out_preview, status=status, latency=0.0,
+            action="llm.passthrough",
+        )
+        return Response(
+            content=payload,
+            status_code=status,
+            media_type="text/event-stream" if body.get("stream") else "application/json",
+            headers={"X-Trace-ID": trace_id},
+        )
+
+    # ---------- OpenAI Responses API 透传 ----------
+    # codex ≥0.148 只支持 wire_api="responses"；形状转换在此完成，
+    # 中间件语义与 /v1/chat/completions 完全一致（a 扫描在 GuardrailMiddleware）。
+
+    def _responses_to_chat(body: dict) -> list[dict]:
+        """Responses input → chat completions messages。
+
+        关键：chat 上游要求 tool 消息紧跟带 tool_calls 的同一条 assistant 消息。
+        codex 把一轮输出平铺为 [function_call, message(前言), function_call_output]，
+        逐项直转会得到 assistant(tool_calls)→assistant(text)→tool 而被上游拒绝
+        （DeepSeek 400 实证）。因此按「回合」归组：相邻的 function_call 与
+        assistant 文本合并为同一条带 tool_calls 的 assistant 消息。
+        """
+        msgs: list[dict] = []
+        instr = body.get("instructions")
+        if isinstance(instr, str) and instr:
+            msgs.append({"role": "system", "content": instr})
+        items = body.get("input")
+        if isinstance(items, str):
+            return [{"role": "user", "content": items}]
+
+        def _text_of(item: dict) -> str:
+            content = item.get("content")
+            return content if isinstance(content, str) else "".join(
+                p.get("text", "") for p in content or [] if isinstance(p, dict)
+            )
+
+        group: dict | None = None  # 正在累积的 assistant 回合
+
+        def flush() -> None:
+            nonlocal group
+            if group is not None:
+                msgs.append(group)
+                group = None
+
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            itype = item.get("type", "message")
+            if itype == "function_call":
+                if group is None:
+                    group = {"role": "assistant", "content": None, "tool_calls": []}
+                group["tool_calls"].append({
+                    "id": item.get("call_id") or f"call_{_uuid.uuid4().hex[:8]}",
+                    "type": "function",
+                    "function": {
+                        "name": item.get("name"),
+                        "arguments": item.get("arguments") or "{}",
+                    },
+                })
+            elif itype == "function_call_output":
+                flush()
+                out = item.get("output")
+                msgs.append({
+                    "role": "tool",
+                    "tool_call_id": item.get("call_id"),
+                    "content": out if isinstance(out, str) else json.dumps(out),
+                })
+            else:  # message
+                role = item.get("role") or "user"
+                # Responses 规范有 developer 角色；chat completions 上游普遍只认 system
+                if role == "developer":
+                    role = "system"
+                text = _text_of(item)
+                if role == "assistant" and group is not None:
+                    # 同一回合的前言文本并入 tool_calls 所在的 assistant
+                    group["content"] = (
+                        text if group["content"] is None
+                        else f"{group['content']}{text}"
+                    )
+                    continue
+                flush()
+                msgs.append({"role": role, "content": text})
+        flush()
+        return msgs
+
+    def _responses_tools_to_chat(tools: list | None) -> list | None:
+        """Responses 扁平函数工具 {type,name,...} → chat 嵌套 {type,function:{name}}；
+        非 function 类型（local_shell 等）无法映射给上游，丢弃并审计可见。"""
+        out = []
+        for t in tools or []:
+            if not isinstance(t, dict):
+                continue
+            if t.get("type") == "function" and "function" not in t:
+                out.append({
+                    "type": "function",
+                    "function": {
+                        "name": t.get("name"),
+                        **({"description": t["description"]} if t.get("description") else {}),
+                        **({"parameters": t["parameters"]} if t.get("parameters") else {}),
+                    },
+                })
+            elif t.get("type") == "function":
+                out.append(t)
+        return out or None
+
+    @api.post("/v1/responses")
+    async def responses_api(req: Request):
+        from fastapi.responses import Response as FastResp
+
+        from sentinel.mw.guardrail import redact
+
+        identity, trace_id = _ctx(req)
+        body = await req.json()
+        messages = _responses_to_chat(body)
+        if not messages:
+            raise ApiError("invalid_request", "input required", trace_id=trace_id)
+
+        upstream = await gw.llm.chat(messages, tools=_responses_tools_to_chat(body.get("tools")))
+        choice = (upstream.get("choices") or [{}])[0]
+        umsg = choice.get("message") or {}
+        masked, n_masked = redact(str(umsg.get("content") or ""))
+        usage = upstream.get("usage") or {}
+        req.scope["state"]["llm_usage"] = {"total_tokens": int(usage.get("total_tokens") or 0)}
+
+        completion_id = f"resp_sentinel_{_uuid.uuid4().hex[:12]}"
+        created = int(_time.time())
+
+        items: list[dict] = []
+        for tc in umsg.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            items.append({
+                "type": "function_call",
+                "id": f"fc_{_uuid.uuid4().hex[:10]}",
+                "call_id": tc.get("id"),
+                "name": fn.get("name"),
+                "arguments": fn.get("arguments") or "{}",
+                "status": "completed",
+            })
+        if masked:
+            items.append({
+                "id": f"msg_{_uuid.uuid4().hex[:10]}",
+                "type": "message", "status": "completed", "role": "assistant",
+                "content": [{"type": "output_text", "text": masked, "annotations": []}],
+            })
+
+        usage_out = {
+            "input_tokens": int(usage.get("prompt_tokens") or 0),
+            "output_tokens": int(usage.get("completion_tokens") or 0),
+            "total_tokens": int(usage.get("total_tokens") or 0),
+        }
+        resp_obj = {
+            "id": completion_id, "object": "response", "created_at": created,
+            "status": "completed", "model": config.llm.model,
+            "output": items, "usage": usage_out,
+            "error": None, "incomplete_details": None,
+            "sentinel": {"trace_id": trace_id, "redactions": n_masked},
+        }
+
+        if body.get("stream"):
+            def ev(etype: str, data: dict) -> str:
+                return f"event: {etype}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+            skeleton = {**resp_obj, "output": []}
+            frames = [ev("response.created", {"type": "response.created", "sequence_number": 0,
+                                              "response": skeleton})]
+            for idx, item in enumerate(items):
+                frames.append(ev("response.output_item.added", {
+                    "type": "response.output_item.added", "output_index": idx,
+                    "item": {**item, "status": "in_progress"} if item["type"] == "message"
+                    else item,
+                }))
+                if item["type"] == "message":
+                    part = item["content"][0]
+                    base = {"item_id": item["id"], "output_index": idx, "content_index": 0}
+                    frames.append(ev("response.content_part.added", {
+                        "type": "response.content_part.added", **base,
+                        "part": {"type": "output_text", "text": "", "annotations": []},
+                    }))
+                    frames.append(ev("response.output_text.delta", {
+                        "type": "response.output_text.delta", **base, "delta": part["text"],
+                    }))
+                    frames.append(ev("response.output_text.done", {
+                        "type": "response.output_text.done", **base, "text": part["text"],
+                    }))
+                    frames.append(ev("response.content_part.done", {
+                        "type": "response.content_part.done", **base, "part": part,
+                    }))
+                frames.append(ev("response.output_item.done", {
+                    "type": "response.output_item.done", "output_index": idx, "item": item,
+                }))
+            frames.append(ev("response.completed", {
+                "type": "response.completed", "response": resp_obj,
+            }))
+            payload = "".join(frames)
+            status, out_preview, media = 200, f"stream {len(items)} items masked={n_masked}", "text/event-stream"
+        else:
+            payload = json.dumps(resp_obj, ensure_ascii=False)
+            status, out_preview, media = 200, f"{masked[:400]} (masked={n_masked})", "application/json"
+
+        await _tool_audit(
+            gw.auditor, req, tool="llm.passthrough", trace_id=trace_id,
+            args={"api": "responses", "n_messages": len(messages)},
+            result=out_preview, status=status, latency=0.0,
+            action="llm.passthrough",
+        )
+        return FastResp(content=payload, status_code=status, media_type=media,
+                        headers={"X-Trace-ID": trace_id})
+
     @api.post("/v1/execute")
     async def execute(req: Request):
         identity, trace_id = _ctx(req)
@@ -301,12 +597,13 @@ async def create_app(config) -> SentinelApp:
     return SentinelApp(chain, gw)
 
 
-async def _tool_audit(auditor, req: Request, *, tool, trace_id, args, result, status, latency) -> None:
+async def _tool_audit(auditor, req: Request, *, tool, trace_id, args, result, status, latency,
+                      action: str = "tool.exec") -> None:
     if auditor is None:
         return
     identity, _ = _ctx(req)
     await auditor.emit(
-        action="tool.exec",
+        action=action,
         tenant=identity.tenant,
         user=identity.user,
         tool=tool,

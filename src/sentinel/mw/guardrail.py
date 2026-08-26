@@ -78,6 +78,44 @@ def redact(text: str) -> tuple[str, int]:
     return out, total
 
 
+# 入站扫描覆盖的 chat 形状：原生 /v1/chat、OpenAI chat wire、codex 0.148+ 的 Responses API
+SCANNED_PATHS = frozenset({"/v1/chat", "/v1/chat/completions", "/v1/responses"})
+
+
+def extract_scannable_texts(path: str, parsed: object) -> list[str]:
+    """从三种请求形状中抽出全部待扫描文本；形状不符返回空列表。"""
+    if not isinstance(parsed, dict):
+        return []
+    out: list[str] = []
+    if path == "/v1/chat":
+        message = parsed.get("message")
+        if isinstance(message, str):
+            out.append(message)
+    elif path == "/v1/chat/completions":
+        for m in parsed.get("messages") or []:
+            if isinstance(m, dict) and isinstance(m.get("content"), str):
+                out.append(m["content"])
+    elif path == "/v1/responses":
+        instructions = parsed.get("instructions")
+        if isinstance(instructions, str):
+            out.append(instructions)
+        items = parsed.get("input")
+        if isinstance(items, str):
+            out.append(items)
+        elif isinstance(items, list):
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                content = item.get("content")
+                if isinstance(content, str):
+                    out.append(content)
+                elif isinstance(content, list):  # [{type: input_text, text}, ...]
+                    for part in content:
+                        if isinstance(part, dict) and isinstance(part.get("text"), str):
+                            out.append(part["text"])
+    return out
+
+
 class GuardrailMiddleware(Middleware):
     """检查点 (a)：入站消息注入检测。
 
@@ -92,7 +130,8 @@ class GuardrailMiddleware(Middleware):
         self.detector = detector  # Callable[[str], bool] | None（None=仅规则）
 
     async def handle_http(self, scope, receive, send) -> None:
-        if not (scope["method"] == "POST" and scope["path"] == "/v1/chat"):
+        # 检查点 a：三种 chat 形状的入站文本统一在此扫描
+        if not (scope["method"] == "POST" and scope["path"] in SCANNED_PATHS):
             await self.app(scope, downstream_receive(scope, receive), send)
             return
 
@@ -105,18 +144,18 @@ class GuardrailMiddleware(Middleware):
                 "malformed json body",
                 trace_id=get_state(scope).get("trace_id"),
             ) from None
-        message = parsed.get("message") if isinstance(parsed, dict) else None
-        if isinstance(message, str):
-            hits = scan(message)
+
+        for text in extract_scannable_texts(scope["path"], parsed):
+            hits = scan(text)
             hit_names = [h.name for h in hits]
-            if not hits and self.detector is not None and self.detector(message):
+            if not hits and self.detector is not None and self.detector(text):
                 hit_names = ["ml-injection"]
             state = get_state(scope)
             trace_id = state.get("trace_id")
             if hit_names:
                 from sentinel.audit import make_preview
 
-                _, masked = redact(make_preview(message, 256))
+                _, masked = redact(make_preview(text, 256))
                 state["guardrail_hits"] = hit_names
                 names_joined = ",".join(hit_names)
                 if self.auditor is not None:
