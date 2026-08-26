@@ -42,6 +42,9 @@ class BudgetConfig(_Strict):
 class GuardrailConfig(_Strict):
     enabled: bool = True
     mode: Literal["block", "monitor"] = "block"
+    backend: Literal["rules", "ml", "hybrid"] = "rules"
+    ml_threshold: float = 0.5
+    ml_model_id: str = "protectai/deberta-v3-base-prompt-injection-v2"
 
 
 class AuditConfig(_Strict):

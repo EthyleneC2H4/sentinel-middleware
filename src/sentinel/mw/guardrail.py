@@ -79,12 +79,17 @@ def redact(text: str) -> tuple[str, int]:
 
 
 class GuardrailMiddleware(Middleware):
-    """检查点 (a)：入站消息注入检测。"""
+    """检查点 (a)：入站消息注入检测。
 
-    def __init__(self, app, *, mode: str = "block", auditor=None) -> None:
+    detector 可注入替换（PLAN §4.5 加分项）：rules 正则恒跑；ml/hybrid 后端
+    （guardrail_ml.make_detector 构造）对规则盲区的改写式注入补泛化。
+    """
+
+    def __init__(self, app, *, mode: str = "block", auditor=None, detector=None) -> None:
         super().__init__(app)
         self.mode = mode
         self.auditor = auditor  # AuditWriter | None
+        self.detector = detector  # Callable[[str], bool] | None（None=仅规则）
 
     async def handle_http(self, scope, receive, send) -> None:
         if not (scope["method"] == "POST" and scope["path"] == "/v1/chat"):
@@ -103,19 +108,23 @@ class GuardrailMiddleware(Middleware):
         message = parsed.get("message") if isinstance(parsed, dict) else None
         if isinstance(message, str):
             hits = scan(message)
+            hit_names = [h.name for h in hits]
+            if not hits and self.detector is not None and self.detector(message):
+                hit_names = ["ml-injection"]
             state = get_state(scope)
             trace_id = state.get("trace_id")
-            if hits:
+            if hit_names:
                 from sentinel.audit import make_preview
 
                 _, masked = redact(make_preview(message, 256))
-                state["guardrail_hits"] = [h.name for h in hits]
+                state["guardrail_hits"] = hit_names
+                names_joined = ",".join(hit_names)
                 if self.auditor is not None:
                     await self.auditor.emit(
                         action="guardrail.hit",
                         tool="guardrail",
                         trace_id=trace_id,
-                        output_preview=f"{','.join(h.name for h in hits)} | {masked}",
+                        output_preview=f"{names_joined} | {masked}",
                     )
                 if self.mode == "block":
                     if self.auditor is not None:
@@ -128,7 +137,7 @@ class GuardrailMiddleware(Middleware):
                         )
                     raise ApiError(
                         "injection_blocked",
-                        f"prompt injection detected: {', '.join(h.name for h in hits)}",
+                        f"prompt injection detected: {names_joined}",
                         trace_id=trace_id,
                     )
 

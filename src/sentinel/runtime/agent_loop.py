@@ -63,12 +63,15 @@ class AgentLoop:
         auditor=None,
         max_iterations: int = 8,
         store: ConversationStore | None = None,
+        arg_detector=None,
     ) -> None:
         self.llm = llm
         self.registry = registry
         self.auditor = auditor
         self.max_iterations = max_iterations
         self.store = store or ConversationStore()
+        # 检查点 b 的补充检测器（ml/hybrid 后端）；None=仅规则 scan
+        self.arg_detector = arg_detector
 
     async def run(
         self, conversation_id: str, message: str, *, identity: Identity, trace_id: str
@@ -136,9 +139,11 @@ class AgentLoop:
                 )
             return {"tool": name, "args": args, "status": "denied", "result": "[denied] tool not in allowlist"}
 
-        # 检查点二（b）：参数注入文本在执行前拦截
+        # 检查点二（b）：参数注入文本在执行前拦截（规则 + 可选 ML/hybrid 后端）
         arg_text = json.dumps(args, ensure_ascii=False)
-        hits = scan(arg_text)
+        hits = [h.name for h in scan(arg_text)]
+        if not hits and self.arg_detector is not None and self.arg_detector(arg_text):
+            hits = ["ml-injection"]
         if hits:
             masked_preview = redact(make_preview(arg_text, 512))[0]
             if self.auditor is not None:
@@ -149,7 +154,7 @@ class AgentLoop:
                     tool=name,
                     trace_id=trace_id,
                     conversation_id=conversation_id,
-                    output_preview=f"{','.join(h.name for h in hits)} | {masked_preview}",
+                    output_preview=f"{','.join(hits)} | {masked_preview}",
                     result_status=400,
                 )
             return {

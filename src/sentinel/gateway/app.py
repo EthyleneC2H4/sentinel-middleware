@@ -107,11 +107,24 @@ async def create_app(config) -> SentinelApp:
     gw.sandbox = make_backend(config.sandbox)
     gw.llm = llm_from_config(config.llm)
     registry = build_default_registry(sandbox=gw.sandbox)
+
+    # guardrail 检测器：rules 零依赖缺省；ml/hybrid 走可选依赖（PLAN §4.5 加分项）
+    guard_detector = None
+    if config.guardrail.backend != "rules":
+        from sentinel.guardrail_ml import make_detector
+
+        guard_detector = make_detector(
+            config.guardrail.backend,
+            threshold=config.guardrail.ml_threshold,
+            model_id=config.guardrail.ml_model_id,
+        )
+
     gw.agent_loop = AgentLoop(
         gw.llm,
         registry,
         auditor=gw.auditor if config.audit.enabled else None,
         max_iterations=config.llm.max_iterations,
+        arg_detector=guard_detector,
     )
 
     # ---------- FastAPI 路由（链路最内层） ----------
@@ -234,7 +247,9 @@ async def create_app(config) -> SentinelApp:
     if gw.auditor is not None:
         chain = AuditMiddleware(chain, auditor=gw.auditor, unavailable_mode=unavailable_mode)
     if config.guardrail.enabled:
-        chain = GuardrailMiddleware(chain, mode=config.guardrail.mode, auditor=gw.auditor)
+        chain = GuardrailMiddleware(
+            chain, mode=config.guardrail.mode, auditor=gw.auditor, detector=guard_detector
+        )
     if config.ratelimit.enabled:
         chain = RatelimitMiddleware(
             chain,

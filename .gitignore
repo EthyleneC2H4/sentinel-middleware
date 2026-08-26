@@ -15,3 +15,5 @@ sentinel-sandbox/
 
 # 压测产物
 perf-out/
+models/
+data/raw/

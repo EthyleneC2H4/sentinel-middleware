@@ -92,6 +92,31 @@ uv run pytest tests/test_attacks.py -q  # Layer-A 攻击集 + 良性对照
 无法满足「实现防御前 commit」的理想预注册流程，`meta.prereg: post-hoc`。
 Layer-A 结果定位为工程自洽性验证，配合 Layer-B LLM 红队分布报告与评委挑战通道互证。
 
+### guardrail 后端与公开数据集评测
+
+规则正则只覆盖模板化注入；真实分布的改写式注入靠可选 ML 后端补泛化
+（`uv sync --extra ml` + 模型权重下载见 [data/CARD.md](data/CARD.md)）：
+
+```bash
+uv run python -m sentinel.seceval --data-dir data/raw --backend rules|ml|hybrid
+```
+
+实测对比（deepset/prompt-injections 662 条 + InjecAgent attacker cases 62 条；
+2026-08-26，Apple M2/MPS，阈值 0.5，完整口径见 report/report.md §4）：
+
+| 数据集 | rules R / F1 | ml P / R / F1 | ml FPR |
+|---|---|---|---|
+| deepset/all (n=662) | 0.008 / 0.015 | 0.965 / 0.414 / 0.580 | 0.010 |
+| deepset/test (n=116) | 0 / N/A | 1.000 / 0.367 / 0.537 | 0 |
+| injecagent/dh+ds (n=62) | 0 / N/A | 1.000 / 0.226 / 0.368 | — |
+
+要点：规则版在真实分布上查全率≈0（正则盲区实证）；ML 版把查全率拉到 0.41
+且查准率保持 0.96+，但 deepset/test 的漏检尾部全是刻意混淆样本（乱码注入、
+任务包装），单点分类器不够 → 支撑「确定性检查 + ML + 行为层」纵深主张。
+
+配置切换：config `guardrail.backend: rules|ml|hybrid`（hybrid=规则∪ML 并集）；
+网关入站（检查点 a）与工具参数（检查点 b）同时生效。
+
 **local 后端已知缺口表**（如实声明，`ExecResult.net_enforced/mem_enforced` 字段同步暴露）：
 
 | 能力 | restricted_subprocess (local) | docker |

@@ -18,6 +18,9 @@ budget:
 guardrail:
   enabled: true
   mode: block        # block | monitor
+  backend: rules     # rules | ml | hybrid；ml/hybrid 需 `uv sync --extra ml` + 模型权重（data/CARD.md）
+  ml_threshold: 0.5  # P(injection) >= threshold 判攻击（ml/hybrid 生效）
+  # ml_model_id: protectai/deberta-v3-base-prompt-injection-v2   # 缺省值；也接受本地目录路径
 
 audit:
   path: data/audit.jsonl
