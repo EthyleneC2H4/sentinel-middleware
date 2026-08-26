@@ -94,6 +94,9 @@ class Middleware(abc.ABC):
 
     子类 handle_http 内抛出的 ApiError 在此统一渲染为错误信封；
     其他异常包装为 internal（trace_id 尽力回填）。
+    双重渲染守卫：Starlette ServerErrorMiddleware 对未处理异常「先发 500 再重抛」，
+    异常穿出 FastAPI 后若外层再渲染就是第二个 response.start（ASGI 违约）。
+    因此经 guarded_send 探测响应是否已开始——已开始则让出渲染权。
     """
 
     def __init__(self, app) -> None:
@@ -103,14 +106,24 @@ class Middleware(abc.ABC):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        started = {"response": False}
+
+        async def guarded_send(message):
+            if message["type"] == "http.response.start":
+                started["response"] = True
+            await send(message)
+
         try:
-            await self.handle_http(scope, receive, send)
-        except ApiError as err:
-            err.trace_id = err.trace_id or get_state(scope).get("trace_id")
-            await self.send_error(send, err)
-        except Exception as exc:  # noqa: BLE001 - 边界兜底，保持信封形状
-            trace_id = get_state(scope).get("trace_id")
-            await self.send_error(send, ApiError("internal", repr(exc), trace_id=trace_id))
+            await self.handle_http(scope, receive, guarded_send)
+        except Exception as err:  # noqa: BLE001 - 边界兜底，保持信封形状
+            if started["response"]:
+                return  # 下游（含 Starlette 兜底）已响应：协议上只能让出
+            if isinstance(err, ApiError):
+                err.trace_id = err.trace_id or get_state(scope).get("trace_id")
+                await self.send_error(send, err)
+            else:
+                trace_id = get_state(scope).get("trace_id")
+                await self.send_error(send, ApiError("internal", repr(err), trace_id=trace_id))
 
     @abc.abstractmethod
     async def handle_http(self, scope, receive, send) -> None: ...

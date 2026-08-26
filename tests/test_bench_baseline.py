@@ -52,3 +52,28 @@ def test_mock_cycle_llm_deterministic_stream():
     usages = [o["usage"]["total_tokens"] for o in outs]
     assert usages == json.loads(json.dumps(usages))  # 恒定
     assert usages[0] > 0
+
+
+async def test_bench_stream_sustained_load_no_429(tmp_path, monkeypatch):
+    """回归（2026-08-26 压测事故）：全量协议 warmup100+n1100 连发不得触发 429。
+
+    harness/bench 默认档的限流只保留代码路径、不构成压测混淆变量；
+    节流行为本身由 protocol_hardening 的专用 rpm=60 用例与 throttle_demo 验证。
+    """
+    from sentinel.testkit import MockCycleLlm, build_app
+
+    ensure_jwt_env()
+    ctx = await build_app(tmp_path / "full")
+    llm = MockCycleLlm()
+    ctx.app.gateway.llm = llm
+    ctx.app.gateway.agent_loop.llm = llm
+    try:
+        transport = httpx.ASGITransport(app=ctx.app.asgi)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for i in range(1200):
+                r = await client.post(
+                    "/v1/chat", json={"message": f"bench {i}"}, headers={"X-API-Key": ctx.alice}
+                )
+                assert r.status_code == 200, f"#{i}: {r.status_code} {r.text[:120]}"
+    finally:
+        await ctx.app.aclose()

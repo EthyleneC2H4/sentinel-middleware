@@ -139,6 +139,17 @@ async def create_app(config) -> SentinelApp:
             headers=exc.headers or None,
         )
 
+    # 兜底：非 ApiError 的路由异常也要以统一信封呈现（而非 Starlette 纯文本 500）。
+    # Starlette ServerErrorMiddleware 用该 handler 产出响应后仍会重抛——外层
+    # 中间件的「已开始则让出」守卫（mw/base.py）负责吞掉重抛，保证单响应。
+    @api.exception_handler(Exception)
+    async def unhandled_error_handler(request: Request, exc: Exception):
+        trace_id = request.scope.get("state", {}).get("trace_id")
+        return JSONResponse(
+            status_code=500,
+            content=error_body("internal", f"unhandled error: {exc!r}", trace_id),
+        )
+
     @api.get("/healthz")
     async def healthz():
         return {"status": "ok", "profile": config.profile}

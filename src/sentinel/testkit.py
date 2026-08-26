@@ -32,8 +32,11 @@ def render_config_yaml(
     tmp_path: Path,
     *,
     profile: str = "prod",
-    rpm: int = 60000,
-    burst: int = 1000,
+    # 默认档限流只保留代码路径（PLAN §6：不构成压测混淆变量）；节流行为由
+    # 显式 rpm=60 的专用用例验证。60000/1000 曾在全量协议 warmup+n 连发下
+    # 耗尽令牌桶触发 429（2026-08-26 压测事故，回归见 test_bench_baseline）。
+    rpm: int = 600000,
+    burst: int = 20000,
     budget_enabled: bool = False,
     auth_enabled: bool = True,
     audit_enabled: bool = True,

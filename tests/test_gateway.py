@@ -263,3 +263,24 @@ async def test_guardrail_custom_detector_blocks_benign_looking_message():
 
     await mw(scope, receive, send)
     assert sent[0]["status"] == 400
+
+
+async def test_unexpected_route_exception_renders_single_envelope(client, monkeypatch):
+    """回归（2026-08-26 压测事故）：路由非 ApiError 异常只允许一个响应。
+
+    Starlette ServerErrorMiddleware 对未处理异常先发 500 再重抛——异常穿出
+    FastAPI 后外层中间件的兜底 catch 若再渲染，就是双重 response.start，
+    违反 ASGI 协议（httpx ASGITransport 断言失败）。外层须探测「响应已开始」
+    并让出渲染权：信封由最内层捕获者渲染一次。
+    """
+    from sentinel.runtime.agent_loop import AgentLoop
+
+    async def boom(self, *a, **kw):
+        raise RuntimeError("unexpected boom")
+
+    monkeypatch.setattr(AgentLoop, "run", boom)
+    r = await client.post(
+        "/v1/chat", json={"message": "hello"}, headers={"Authorization": f"Bearer {ALICE}"}
+    )
+    assert r.status_code == 500
+    assert r.json()["error"]["code"] == "internal"
