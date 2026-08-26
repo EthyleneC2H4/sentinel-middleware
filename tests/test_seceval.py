@@ -114,6 +114,8 @@ def test_cli_backend_uses_make_detector(tmp_path, monkeypatch, capsys):
         return lambda t: t == "inj-a"
 
     monkeypatch.setattr(gml, "make_detector", fake_make_detector)
+    # 本测试只验证 CLI 分派，不依赖 torch 是否安装（封闭化）
+    monkeypatch.setattr(gml, "ml_backend_available", lambda: True)
     rc = seceval_main(["--data-dir", str(tmp_path), "--backend", "hybrid"])
     out = capsys.readouterr().out
     assert rc == 0

@@ -106,6 +106,15 @@ class Middleware(abc.ABC):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        from sentinel.obs.tracing import layer_span
+
+        state0 = scope.get("state") or {}
+        attrs = {
+            "http.method": scope.get("method"),
+            "http.target": scope.get("path"),
+            "sentinel.layer": type(self).__name__,
+            **({"sentinel.trace_id": tid} if (tid := state0.get("trace_id")) else {}),
+        }
         started = {"response": False}
 
         async def guarded_send(message):
@@ -113,17 +122,18 @@ class Middleware(abc.ABC):
                 started["response"] = True
             await send(message)
 
-        try:
-            await self.handle_http(scope, receive, guarded_send)
-        except Exception as err:  # noqa: BLE001 - 边界兜底，保持信封形状
-            if started["response"]:
-                return  # 下游（含 Starlette 兜底）已响应：协议上只能让出
-            if isinstance(err, ApiError):
-                err.trace_id = err.trace_id or get_state(scope).get("trace_id")
-                await self.send_error(send, err)
-            else:
-                trace_id = get_state(scope).get("trace_id")
-                await self.send_error(send, ApiError("internal", repr(err), trace_id=trace_id))
+        with layer_span(f"sentinel.{type(self).__name__}", attrs):
+            try:
+                await self.handle_http(scope, receive, guarded_send)
+            except Exception as err:  # noqa: BLE001 - 边界兜底，保持信封形状
+                if started["response"]:
+                    return  # 下游（含 Starlette 兜底）已响应：协议上只能让出
+                if isinstance(err, ApiError):
+                    err.trace_id = err.trace_id or get_state(scope).get("trace_id")
+                    await self.send_error(send, err)
+                else:
+                    trace_id = get_state(scope).get("trace_id")
+                    await self.send_error(send, ApiError("internal", repr(err), trace_id=trace_id))
 
     @abc.abstractmethod
     async def handle_http(self, scope, receive, send) -> None: ...

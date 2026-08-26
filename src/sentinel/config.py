@@ -89,6 +89,12 @@ class SeedTenant(_Strict):
     keys: list[SeedKey] = []
 
 
+class ObservabilityConfig(_Strict):
+    enabled: bool = False
+    service_name: str = "sentinel"
+    otlp_endpoint: str | None = None   # 如 http://localhost:4318/v1/traces；停机不阻塞请求
+
+
 class SentinelConfig(_Strict):
     profile: Literal["prod", "bench"] = "prod"
     auth: AuthConfig = AuthConfig()
@@ -98,6 +104,7 @@ class SentinelConfig(_Strict):
     audit: AuditConfig = AuditConfig()
     llm: LLMConfig = LLMConfig()
     sandbox: SandboxConfig = SandboxConfig()
+    observability: ObservabilityConfig = ObservabilityConfig()
     tenants: list[SeedTenant] = []
 
 

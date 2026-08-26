@@ -87,6 +87,15 @@ async def create_app(config) -> SentinelApp:
             )
     secret = os.environ.get(config.auth.jwt_secret_env) or secrets.token_hex(32)
 
+    # 可观测性：otel 缺失时 configure 内部 no-op 降级（obs/tracing.py）
+    if config.observability.enabled:
+        from sentinel.obs.tracing import configure_tracing
+
+        configure_tracing(
+            service_name=config.observability.service_name,
+            otlp_endpoint=config.observability.otlp_endpoint,
+        )
+
     gw = Gateway(config=config)
 
     # ---------- 组件 ----------
