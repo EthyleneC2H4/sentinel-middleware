@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# 运行时数据（不入库：认证库 / 审计链 / 沙箱工作区）
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+audit.jsonl*
+*.anchors
+sentinel-sandbox/
+
+# 压测产物
+perf-out/

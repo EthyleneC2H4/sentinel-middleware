@@ -1,0 +1,58 @@
+# Sentinel prod profile —— 中间件配置 + 演示租户种子数据
+profile: prod
+
+auth:
+  db_path: data/auth.db
+  jwt_secret_env: SENTINEL_JWT_SECRET   # bootstrap 时生成并持久化；缺失时网关拒绝启动
+  jwt_ttl_hours: 24
+
+ratelimit:
+  enabled: true
+  requests_per_minute: 60
+  burst: 20
+
+budget:
+  enabled: true
+  default_daily_token_budget: 200000
+
+guardrail:
+  enabled: true
+  mode: block        # block | monitor
+
+audit:
+  path: data/audit.jsonl
+  anchor_path: data/audit.anchors
+  anchor_every: 100
+  fsync_interval_ms: 50     # 组提交窗口；0 表示每事件 fsync
+  preview_bytes: 512
+
+llm:
+  base_url: https://api.deepseek.com/v1
+  model: deepseek-chat
+  api_key_env: DEEPSEEK_API_KEY
+  max_iterations: 8
+
+sandbox:
+  backend: restricted_subprocess    # restricted_subprocess | docker
+  default_timeout_s: 10
+  default_mem_mb: 256
+  workspace_root: data/sandbox-workspaces
+  docker_image: python:3.12-slim    # 生产应钉 digest：name@sha256:...
+
+# 演示租户种子（仅 demo 凭证，勿用于真实部署；admin CLI 可增删）
+tenants:
+  - name: demo
+    users:
+      - name: alice
+      - name: webui
+    keys:
+      - user: alice
+        key: sk-demo-alice-0000000000000000000000000000
+        allowlist: [calc, search, run_code]
+        requests_per_minute: 60
+        daily_token_budget: 200000
+      - user: webui
+        key: sk-demo-webui-00000000000000000000000000000
+        allowlist: [calc, search, run_code]
+        requests_per_minute: 60
+        daily_token_budget: 200000
