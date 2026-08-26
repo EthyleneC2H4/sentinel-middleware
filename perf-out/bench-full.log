@@ -1,0 +1,19 @@
+# Sentinel 分层延迟压测（配对差值）
+
+- 环境：Darwin 24.6.0 / py3.12.0 / arm64
+- transport：in-process ASGI (httpx.ASGITransport)；LLM：MockCycleLlm constant response
+
+| 并发 | 基线 p50/p95 (ms) | 全开 p50/p95 (ms) | 开销均值 (ms, 95%CI) | 占端到端 |
+|---|---|---|---|---|
+| 1 | 0.1624/0.19 | 0.195/0.2271 | 0.0332 [0.0243, 0.0422] | 19.361% |
+| 10 | 0.1628/0.19 | 0.1947/0.2244 | 0.0325 [0.0234, 0.0417] | 18.875% |
+| 50 | 0.1632/0.1877 | 0.1949/0.2276 | 0.0332 [0.0229, 0.0437] | 19.249% |
+
+## 节流演示（60 req/min，burst=5，30 连发）
+
+- 200×5，429×25；Retry-After 样例：1s
+
+> 注：OTel/Jaeger 矩阵行需安装 otel extra 后复测。
+
+[elapsed 7.4s]
+[raw data → perf-out/bench-full.json]

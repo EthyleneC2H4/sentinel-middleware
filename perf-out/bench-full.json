@@ -1,0 +1,58 @@
+{
+  "results": {
+    "concurrency": {
+      "1": {
+        "baseline_p50_ms": 0.1624,
+        "baseline_p95_ms": 0.19,
+        "full_p50_ms": 0.195,
+        "full_p95_ms": 0.2271,
+        "overhead_mean_ms": 0.0332,
+        "overhead_ci95_ms": [
+          0.0243,
+          0.0422
+        ],
+        "overhead_pct_of_end_to_end": 19.361,
+        "samples_per_side": 3000
+      },
+      "10": {
+        "baseline_p50_ms": 0.1628,
+        "baseline_p95_ms": 0.19,
+        "full_p50_ms": 0.1947,
+        "full_p95_ms": 0.2244,
+        "overhead_mean_ms": 0.0325,
+        "overhead_ci95_ms": [
+          0.0234,
+          0.0417
+        ],
+        "overhead_pct_of_end_to_end": 18.875,
+        "samples_per_side": 3000
+      },
+      "50": {
+        "baseline_p50_ms": 0.1632,
+        "baseline_p95_ms": 0.1877,
+        "full_p50_ms": 0.1949,
+        "full_p95_ms": 0.2276,
+        "overhead_mean_ms": 0.0332,
+        "overhead_ci95_ms": [
+          0.0229,
+          0.0437
+        ],
+        "overhead_pct_of_end_to_end": 19.249,
+        "samples_per_side": 3000
+      }
+    },
+    "meta": {
+      "python": "3.12.0",
+      "machine": "arm64",
+      "system": "Darwin 24.6.0",
+      "transport": "in-process ASGI (httpx.ASGITransport)",
+      "llm": "MockCycleLlm constant response",
+      "note": "sandbox 冷启动开销单独报告，不在本表（见 README）"
+    }
+  },
+  "throttle": {
+    "codes_200": 5,
+    "codes_429": 25,
+    "sample_retry_after_s": "1"
+  }
+}
