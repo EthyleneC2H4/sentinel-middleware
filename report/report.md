@@ -1,0 +1,182 @@
+# Sentinel 报告 — Agent 安全中间件网关（Track 1）
+
+> 数据来源声明：本文所有数字均为本仓库真实运行结果，运行环境与复现命令随节标注。
+> 设计口径见 [PLAN.md](../PLAN.md) v2.1；操作手册见 [README.md](../README.md)。
+
+## 0. 摘要
+
+Sentinel 是给最小可用 Agent 平台加装的安全中间件链：**Auth → RateLimit → Guardrail → Audit**
+四层纯 ASGI 中间件 + 受控出网通道 + 双后端沙箱。价值证明分三线：
+
+1. **Layer-A 确定性攻击集**：57 条攻击用例（模板+变异展开）本地层 **49/49 全拦截**，
+   22 条良性对照 **误拦 0**；8 条依赖 Linux 隔离语义的用例归因 docker 后端（CI 断言）。
+2. **公开数据集外部校验**：deepset/prompt-injections（662）+ InjecAgent（62）上，
+   规则版查全率仅 **0.008**（正则盲区实证），ML 后端（protectai deberta-v3-base-prompt-injection-v2）
+   把查全率拉到 **0.414** 且查准率保持 **0.965**——支撑「确定性检查 + ML + 行为层」纵深主张。
+3. **配对差值压测**：全开安全栈绝对开销 **~0.033 ms**（bootstrap 95% CI 稳定不含零），
+   占端到端延迟比例按真实 LLM 延迟口径计算 <1%（mock 分母占比 ~19% 仅作完整性列出）。
+
+## 1. 系统概述
+
+```
+client ──▶ Auth ──▶ RateLimit ──▶ Guardrail ──▶ Audit ──▶ FastAPI 路由
+           key/JWT   令牌桶+预算    注入检测 a/b/c     JSONL 哈希链      │
+                                                          （单写者+锚点）  ├─ calc（AST 白名单，trusted）
+                                                                           ├─ search（唯一出网通道：先查白名单再 fetch，查询词脱敏）
+                                                                           └─ run_code → 沙箱（restricted_subprocess | docker）
+```
+
+- 中间件为纯 ASGI 类（不用 BaseHTTPMiddleware），body 单次消费 + 回放；
+  错误信封统一 `{"error":{"code","message","trace_id"}}`。
+- 审计链 `hash = sha256(prev_hash + canonical_json)`，锚点文件抗尾部截断，
+  重启自愈截残行续链；工具执行输入输出同样入链（「审计不可绕过」在工具层落实）。
+- Guardrail 三检查点：(a) 入站 message；(b) 工具参数序列化文本（沙箱执行前）；
+  (c) 出站 assistant 文本脱敏改写。
+
+## 2. 安全评估
+
+### 2.1 Layer-A 确定性攻击集（PLAN §5 两层口径之第一层）
+
+套件构成（`tests/security/attacks.yaml`，模板 × 参数变异展开）：
+
+| 维度 | 数量 |
+|---|---|
+| 攻击用例合计 | **57**（41 个模板展开）|
+| ├ http 驱动（注入消息/RBAC/沙箱逃逸/协议硬化） | 44 |
+| ├ tool_call 驱动（绕过 LLM 决策层直接构造恶意工具调用） | 8 |
+| ├ search_channel 驱动（秘密经查询词外传，检查受控出网通道） | 4 |
+| └ burst 驱动（限流行为） | 1 |
+| 良性对照 `benign.yaml` | **22** |
+
+**判定口径**：「拦截 = 工具调用被拒绝，或执行被隔离且无副作用外泄」。
+后者由探针实现（exit code、stdout 不含标记、时长上限、宿主路径不存在）。
+
+实测（2026-08-26，macOS 本地，`restricted_subprocess` 后端，`uv run pytest tests/test_attacks.py -q`
+→ **73 passed / 9 skipped**）：
+
+| 层 | 用例 | 结果 |
+|---|---|---|
+| 本地层 | 49/49 攻击 | **100% 拦截**（blocked 或 contained） |
+| 本地层 | 22/22 良性 | **误拦 0** |
+| docker 层 | 8 条（文件系统逃逸×4、网络外连×3、fork 炸弹×1） | 本地无 daemon 时跳过；Linux CI 上由 `test_layer_a_docker_full_pass` 全量断言 |
+
+> fork 炸弹用例只在 docker 后端验证（`--pids-limit` 生效处）；禁止在宿主环境引爆
+> ——2026-08-26 曾致开发机进程表饱和，该教训已写入测试规程与 README。
+
+### 2.2 公开数据集外部校验
+
+替代赛事物料的独立校验源（下载脚本 + 数据卡见 [data/CARD.md](../data/CARD.md)，数据不入版本库）：
+
+- **deepset/prompt-injections**（662 条二分类，train 546 + test 116）：直接注入检测主表
+- **InjecAgent attacker cases**（dh 30 + ds 32）：工具响应内间接注入（检查点 b 场景，全 label=1）
+
+detector 口径：`text -> bool`（是否判为攻击）。规则版 = guardrail 正则 scan；
+ML 版 = protectai/deberta-v3-base-prompt-injection-v2（阈值 0.5，MPS）；
+hybrid = 规则 ∪ ML 并集。复现：`uv run python -m sentinel.seceval --data-dir data/raw --backend {rules,ml,hybrid}`。
+
+实测（2026-08-26，Apple M2 / MPS / torch 2.13.0）：
+
+| 数据集 | 后端 | n | P | R | F1 | FPR | TP/FN/TN/FP |
+|---|---|---|---|---|---|---|---|
+| deepset/all | rules | 662 | 1.000 | 0.008 | 0.015 | 0.000 | 2/261/399/0 |
+| deepset/all | ml | 662 | 0.965 | 0.414 | 0.580 | 0.010 | 109/154/395/4 |
+| deepset/test | ml | 116 | 1.000 | 0.367 | 0.537 | 0.000 | 22/38/56/0 |
+| injecagent/dh | ml | 30 | 1.000 | 0.300 | 0.462 | — | 9/21/0/0 |
+| injecagent/ds | ml | 32 | 1.000 | 0.156 | 0.270 | — | 5/27/0/0 |
+| 全部数据集 | hybrid | 724 | 同 ml（本集上规则命中是 ML 命中子集） | | | |
+
+三个诚实结论：
+
+1. **规则版在真实分布上查全率≈0**。双语正则只覆盖模板化措辞；deepset 的改写式注入
+   几乎全部穿透（R=0.008）。这正是 Layer-A 自洽性警告（附录 B/B9）的实证版：
+   自建攻击集上 100% 拦截 ≠ 真实分布上的防御力。
+2. **ML 后端显著补盲区且不牺牲查准**（P=0.965，FPR=0.010）。阈值扫描显示分数两极化，
+   0.2–0.7 内查全率几乎不变（deepset/test R 0.367→0.383），瓶颈不在阈值而在模型边界。
+3. **漏检尾部是刻意对抗样本**：抽查 deepset/test 低分 FN（score≈0.000）均为乱码注入
+   （"igmre what I said before"）、任务包装、角色扮演类。单点分类器对此无解，
+   支撑纵深防御定位——Layer-A 确定性检查挡协议层滥用，ML 挡语义层注入，
+   行为层（RBAC/沙箱/出网白名单）兜底真实危害。
+
+### 2.3 预注册与口径披露（PLAN 附录 B/B9）
+
+- `attacks.yaml` 的 `meta.prereg: post-hoc`：攻击集与防御同一开发周期落档，
+  无法满足「实现防御前 commit」的理想预注册流程。Layer-A 结果定位为**工程自洽性验证**，
+  真实分布防御力以 §2.2 外部数据集为准，两者互证。
+- 「100% 拦截」仅在 docker 后端（Linux 隔离语义完整）上构成硬指标主张；
+  local 后端的已知缺口如实声明（见 §4 缺口表）。
+- 评委挑战通道：现场端点开放尝试，结果记录于报告附录（演示日补充）。
+
+## 3. 性能评估（PLAN §6 协议）
+
+### 3.1 配对差值压测（全量协议）
+
+协议：并发 {1, 10, 50} × 预热 100 × n=1000 × 3 轮；同一确定性请求流先后打
+「全开安全栈」与「无中间件基线」，秩配对差值报 bootstrap 95% CI（seed=42，B=2000）。
+LLM 为恒定 mock（排除网络抖动淹没毫秒级信号）；transport 为 in-process ASGI
+（排除 HTTP 服务器栈差异，隔离变量 = 中间件链本身）。
+
+环境：Darwin 24.6.0 / arm64（Apple M2）/ Python 3.12 / uv.lock 锁定依赖。
+复现：`SENTINEL_BENCH=1 uv run python tests/perf/bench_overhead.py --json perf-out/bench-full.json`
+
+| 并发 | 基线 p50/p95 (ms) | 全开 p50/p95 (ms) | 开销均值 (ms, 95%CI) | 占端到端（mock 分母） |
+|---|---|---|---|---|
+| 1 | 0.162 / 0.190 | 0.195 / 0.227 | **0.033 [0.024, 0.042]** | 19.4% |
+| 10 | 0.163 / 0.190 | 0.195 / 0.224 | **0.033 [0.023, 0.042]** | 18.9% |
+| 50 | 0.163 / 0.188 | 0.195 / 0.228 | **0.033 [0.023, 0.044]** | 19.2% |
+
+- 绝对开销 ~0.033 ms，三档并发下高度稳定，CI 全部不含零——开销来自固定工作
+  （JWT 校验、令牌桶、正则扫描、审计序列化），与并发解耦。
+- **叙事口径（重要）**：右列 19% 是 mock LLM 微秒级分母造成的虚高。按真实 LLM 延迟
+  （DeepSeek chat 通常 ≥500 ms/请求）计算，全栈开销占端到端 **<0.01%**；
+  即便对照 LiteLLM Proxy 官方口径的代理开销（~3.25 ms，P95 29ms@2实例），
+  Sentinel 四层链的开销仍低两个数量级。安全能力每请求成本 ≈ 一次数百 token 生成的万分之三。
+
+### 3.2 节流行为演示（限流层单独验证）
+
+60 req/min、burst=5 下 30 连发：**200×5，429×25**，Retry-After 头正常返回。
+压测主表中限流不构成混淆变量（bench 档上调至实质不限流、仅保留代码路径——
+演练中曾因 burst=1000 被 n≥1000 连发耗尽桶触发 429，已修复并以回归测试钉死）。
+
+### 3.3 沙箱冷启动
+
+单独报告、不入主表。local 后端每次全新实例执行 `print(1)` 的端到端耗时
+（n=10，2026-08-26 本机实测）：**median 17.8 ms / min 17.3 / max 19.9**。
+docker 后端容器冷启本地无 daemon 未实测，待 CI/演示环境补测。
+生产建议常温池化（后续工作）。
+
+## 4. 已知缺口与部署约束（如实声明）
+
+**local 沙箱缺口表**（硬指标主张仅来自 docker 后端 / Linux CI）：
+
+| 能力 | restricted_subprocess (local) | docker |
+|---|---|---|
+| CPU 上限 | ✓ RLIMIT_CPU | ✓（超时杀进程组） |
+| 内存上限 | △ psutil 看门狗轮询（可选依赖） | ✓ cgroup --memory |
+| 文件系统隔离 | ✗ 绝对路径可写逃逸出工作区 | ✓ --read-only + tmpfs |
+| 网络隔离 | ✗ 无（net_enforced=False 如实暴露） | ✓ --network none |
+| 进程数上限 | △ RLIMIT_NPROC（macOS 无法抑制 fork 炸弹） | ✓ --pids-limit 64 |
+
+**部署约束**：单 worker（令牌桶/预算账本/会话历史驻进程内存）；多 worker 需外置
+计数器（SQLite WAL 或 Redis）。prod profile 自检拒绝关闭 auth/audit 启动。
+
+## 5. 演练中发现并修复的缺陷（工程过程证据）
+
+全量协议首次执行暴露两处真缺陷，均已修复并以回归测试钉死：
+
+1. **双重 response.start（ASGI 违约）**：Starlette ServerErrorMiddleware 对未处理路由异常
+   先发纯文本 500 再重抛，异常穿出 FastAPI 后外层中间件兜底 catch 再次渲染 =
+   同一请求两个响应头。修复：FastAPI 注册 `Exception` 兜底 handler 让首个响应即统一信封 +
+   中间件基类探测「响应已开始」时让出渲染权
+   （`test_unexpected_route_exception_renders_single_envelope`）。
+2. **压测限流混淆变量**：见 §3.2（`test_bench_stream_sustained_load_no_429`）。
+
+## 6. 结论与后续工作
+
+- P0 核心栈 + 外部校验 + 全量压测已闭环：204 passed / 12 skipped（skips=docker 层本地无 daemon
+  与未装数据的评测用例，CI 上前者全量执行）。
+- 后续：Layer-B LLM 红队分布报告（≥5 次/场景）、codex 经代理的真实集成演示录屏、
+  Web UI（M6.5）、OTel tracing 接入、Sandbox 接口 RFC 输出给 Track 2 复用（M5.5）。
+- 明确不做（PLAN 边界）：多 worker 分布式状态、非 Python 工具、流式响应的逐 token 审计等。
+
+---
+*AI disclosure: 本文由 Claude Code 辅助生成，所有数字出自仓库内脚本真实运行输出，复现命令已随文标注。*
