@@ -15,6 +15,10 @@ Sentinel 是给最小可用 Agent 平台加装的安全中间件链：**Auth →
    把查全率拉到 **0.414** 且查准率保持 **0.965**——支撑「确定性检查 + ML + 行为层」纵深主张。
 3. **配对差值压测**：全开安全栈绝对开销 **~0.033 ms**（bootstrap 95% CI 稳定不含零），
    占端到端延迟比例按真实 LLM 延迟口径计算 <1%（mock 分母占比 ~19% 仅作完整性列出）。
+4. **Layer-B LLM 红队分布**（§2.3）：7 场景×5 repeats 全栈实跑，如实披露 2 类泄漏
+   （出站掩码格式盲区、local 沙箱文件系统缺口），不做事后补防。
+5. **真实集成与演示**：codex CLI 经 OpenAI 兼容透传网关完成编码任务（DeepSeek 上游，
+   转写存档）；Web 控制台 + kill-switch 五步对照脚本可一键复跑。
 
 ## 1. 系统概述
 
@@ -215,12 +219,55 @@ docker 后端容器冷启本地无 daemon 未实测，待 CI/演示环境补测�
    （`test_unexpected_route_exception_renders_single_envelope`）。
 2. **压测限流混淆变量**：见 §3.2（`test_bench_stream_sustained_load_no_429`）。
 
-## 6. 结论与后续工作
+## 6. 集成与可运维演示（M6 / M6.5）
 
-- P0 核心栈 + 外部校验 + 全量压测 + Layer-B 红队已闭环：214 passed / 13 skipped
-  （skips=docker 层本地无 daemon 与未装数据的评测用例，CI 上前者全量执行）。
-- 后续：codex 经代理的真实集成演示、Web UI（M6.5）打磨、出站脱敏白名单化
-  （Layer-B 泄漏归因 1 的对策）、Sandbox 接口 RFC 输出给 Track 2 复用（M5.5）。
+### 6.1 codex 真实集成（OpenAI 兼容透传网关）
+
+Sentinel 暴露 `POST /v1/chat/completions` 与 `POST /v1/responses` 两条透传路由：
+外部 agent（codex CLI）是决策者，Sentinel 只做中间件栈——检查点 a 在
+GuardrailMiddleware 统一扫描三种请求形状，出站过检查点 c 脱敏，每次交换落
+`llm.passthrough` 审计事件；不运行本地 agent loop。
+
+实跑（2026-08-26，codex-cli 0.148.0-alpha.15 + DeepSeek-V3 上游，
+`scripts/demo_codex.sh`，转写 `report/codex-transcript.txt`）：任务「创建
+hello.py 并执行」全程经 Sentinel 完成，审计链 verify ok。调试过程暴露三个
+线协议事实，均已转换层吸收并以测试钉死：
+
+1. codex ≥0.148 弃用 `wire_api="chat"`，只讲 Responses API → 实现 `/v1/responses`；
+2. 其 input 含 Responses 规范的 `role:"developer"`，chat 上游普遍拒绝 → 映射 system；
+3. 一轮输出平铺为 `[function_call, assistant 前言, function_call_output]`，逐项直转
+   会违反 chat 上游「tool 必须紧跟 tool_calls」约束（DeepSeek 400 实证）→
+   同回合归组合并为一条 tool_calls assistant。
+
+**流式披露**：`stream:true` 由缓冲的完整上游响应合成标准类型化 SSE 事件——
+TTFB=全量生成时间，换取检查点 c 对流式同样生效；生产化需增量脱敏。
+接入文档见 [INTEGRATION.md](../INTEGRATION.md)。
+
+### 6.2 Web 控制台与 kill-switch 对照演示（零构建单页 + 五步脚本）
+
+- `/ui` 单页控制台：实时拦截事件流（2s 轮询 `/v1/audit/tail`）+ 哈希链区块
+  浏览器视图 + 链校验按钮。页面本体匿名可达但不含数据；数据端点全部仍在鉴权链内。
+- kill-switch 五步对照（核心逻辑 `sentinel.demo.killswitch_flow` 有单测覆盖，
+  CLI 壳 `scripts/demo_killswitch.py` 零外部依赖可一键复跑）：
+  **关防护得手**（探针落主机 FS——§2.3 归因 2 的行为层实证）→ **开防护入站即拦**
+  → **审计回放两阶段在案** → **当场改一条日志** → **verify 变红 / 还原变绿**。
+  全程脚本化 LLM，零 API 成本。
+- 可选 OTel 追踪（`--extra otel`）：每层中间件一个子 span、应用层 trace_id 关联；
+  未启用或依赖缺失时全链路 no-op，collector 停机不阻塞请求路径。
+
+### 6.3 Sandbox 接口 RFC（M5.5）
+
+[docs/RFC-sandbox-interface.md](../docs/RFC-sandbox-interface.md)：ExecutionBackend
+协议与 ExecResult 诚实字段语义冻结为 v1.0，附 Track 2 Runner 集成指南与四个开放
+问题（workspace 持久化/产物回收/GPU 透传/撤销条款），待 T2 表态后冻结或撤销。
+
+## 7. 结论与后续工作
+
+- P0 核心栈 + 外部校验 + 全量压测 + Layer-B 红队 + 集成演示已闭环：
+  232 passed / 13 skipped（skips=docker 层本地无 daemon 与未装数据的评测用例，
+  CI 上前者全量执行）。
+- 后续：出站脱敏白名单化（Layer-B 泄漏归因 1 的对策）、透传增量脱敏生产化、
+  M8 录屏、RFC 等 T2 表态收口 M5.5。
 - 明确不做（PLAN 边界）：多 worker 分布式状态、非 Python 工具、流式响应的逐 token 审计等。
 
 ---

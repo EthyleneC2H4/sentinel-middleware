@@ -62,6 +62,18 @@ curl -s -X POST localhost:8000/v1/chat \
 uv run python -m sentinel.admin verify-chain --config config/sentinel.yaml
 ```
 
+### Web 控制台与演示脚本（M6.5 / M6）
+
+```bash
+# 起服务后浏览器打开 http://127.0.0.1:8000/ui —— 实时拦截流 + 哈希链浏览器 + 校验按钮
+
+uv run python scripts/demo_killswitch.py   # kill-switch 五步对照：关防护得手→开防护拦截→审计回放→改日志→校验变红
+scripts/demo_codex.sh                      # codex CLI 经透传网关真实编码任务（回退链 deepseek→ollama→wire）
+```
+
+外部 agent 接入（OpenAI 兼容 `/v1/chat/completions` 与 Responses API `/v1/responses`
+透传、ASGI 三行包装）见 [INTEGRATION.md](INTEGRATION.md)。
+
 ### admin CLI
 
 ```bash
