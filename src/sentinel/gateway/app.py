@@ -252,6 +252,24 @@ async def create_app(config) -> SentinelApp:
         )
         return {"events": events}
 
+    @api.get("/v1/audit/tail")
+    async def audit_tail(req: Request, n: int = 50):
+        """最近 n 条事件（新→旧）；Web UI 轮询数据源。n 夹在 [1, 500]。"""
+        from sentinel.audit import read_events
+
+        n = max(1, min(n, 500))
+        return {"n": n, "events": list(reversed(read_events(config.audit.path)[-n:]))}
+
+    # Web UI 单页（M6.5 最小版）：页面本体匿名可达（纯静态、无数据），
+    # 数据拉取走上方鉴权端点——见 mw/auth.py 的匿名路径集合
+    from fastapi.responses import HTMLResponse
+
+    from sentinel.webui import render_index_html
+
+    @api.get("/ui", include_in_schema=False)
+    async def ui():
+        return HTMLResponse(render_index_html())
+
     @api.get("/v1/audit/verify")
     async def verify(req: Request):
         from sentinel.audit import verify_chain

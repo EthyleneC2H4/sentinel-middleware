@@ -28,8 +28,12 @@ class AuthMiddleware(Middleware):
         self.store = store
         self.secret = secret
 
+    # 匿名可达集合：存活探针 + 静态 UI 页面本体（不含任何数据；
+    # 页面的数据请求仍逐条经本中间件鉴权）
+    ANONYMOUS_PATHS = frozenset({"/healthz", "/ui"})
+
     async def handle_http(self, scope, receive, send) -> None:
-        if scope["path"] == "/healthz":  # 存活探针匿名可达
+        if scope["path"] in self.ANONYMOUS_PATHS:
             await self.app(scope, downstream_receive(scope, receive), send)
             return
 
