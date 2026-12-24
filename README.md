@@ -1,23 +1,10 @@
-<div align="center">
+# Sentinel
 
-# 🛡️ Sentinel
+**English** · [简体中文](README.zh-CN.md) · [![CI](https://github.com/EthyleneC2H4/sentinel-middleware/actions/workflows/ci.yml/badge.svg)](https://github.com/EthyleneC2H4/sentinel-middleware/actions/workflows/ci.yml)
 
-**Security middleware gateway for LLM agents — auth, rate limiting, prompt-injection guardrails, tamper-evident audit, and sandboxed tool execution in one pure-ASGI stack.**
+Sentinel is ASGI middleware for AI agents. It applies authentication, rate limits, request checks and audit logging in sequence. Tool sandboxing is configured separately.
 
-[![CI](https://github.com/EthyleneC2H4/sentinel-middleware/actions/workflows/ci.yml/badge.svg)](https://github.com/EthyleneC2H4/sentinel-middleware/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/Python-3.11%2B-blue)
-![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge.svg)
-![Tests](https://img.shields.io/badge/tests-232%20passed-brightgreen)
-
-**English** · [简体中文](README.zh-CN.md)
-
-</div>
-
----
-
-Sentinel wraps any LLM agent with a four-layer middleware chain — **Auth → RateLimit → Guardrail → Audit** — plus a dual-backend sandbox for untrusted tool code. Every claim on this page is backed by a runnable script or test in this repo: a deterministic attack suite, public-dataset evaluations, an honest LLM red-team run, and a paired-difference latency benchmark.
-
-It speaks **OpenAI wire protocols out of the box**: point `codex` CLI (or any OpenAI-compatible client) at Sentinel and your traffic gets scanned inbound, redacted outbound, and recorded into a hash-chained audit log — verified end-to-end against DeepSeek with codex ≥0.148.
+Start with the [integration guide](INTEGRATION.md) or read the [evaluation report](report/report.md) for the test setup and limitations. The CI badge links to the live workflow. Test counts depend on the available environment.
 
 ## Highlights
 
@@ -200,7 +187,7 @@ docs/              # sandbox interface RFC for downstream tracks
 ## Tests
 
 ```bash
-uv run pytest -q                        # 232 passed, 13 skipped
+uv run pytest -q
                                         # (skips = docker-only cases without a local daemon,
                                         #  dataset evals without data/raw — CI runs them all)
 ```

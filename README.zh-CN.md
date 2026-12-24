@@ -1,27 +1,10 @@
-<div align="center">
+# Sentinel
 
-# 🛡️ Sentinel
+[English](README.md) · **简体中文** · [![CI](https://github.com/EthyleneC2H4/sentinel-middleware/actions/workflows/ci.yml/badge.svg)](https://github.com/EthyleneC2H4/sentinel-middleware/actions/workflows/ci.yml)
 
-**LLM Agent 安全中间件网关 —— 鉴权、限流、提示注入防护、防篡改审计与沙箱工具执行，一个纯 ASGI 栈全包。**
+Sentinel 是一组面向智能体的 ASGI 中间件，依次处理身份验证、限流、请求检查和审计。可选的工具沙箱独立配置。
 
-[![CI](https://github.com/EthyleneC2H4/sentinel-middleware/actions/workflows/ci.yml/badge.svg)](https://github.com/EthyleneC2H4/sentinel-middleware/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/Python-3.11%2B-blue)
-![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge.svg)
-![Tests](https://img.shields.io/badge/tests-232%20passed-brightgreen)
-
-[English](README.md) · **简体中文**
-
-</div>
-
----
-
-Sentinel 用四层中间件链 **Auth → RateLimit → Guardrail → Audit** 包住任意 LLM agent，
-外加双后端沙箱执行不可信工具代码。本页每一条结论都对应仓库内可运行的脚本或测试：
-确定性攻击集、公开数据集评测、如实披露的 LLM 红队实跑、配对差值延迟压测。
-
-**原生支持 OpenAI 线协议**：把 `codex` CLI（或任意 OpenAI 兼容客户端）指向 Sentinel，
-流量即被入站扫描、出站脱敏并落入哈希链审计——已在 DeepSeek 上游用 codex ≥0.148
-端到端验证。
+阅读[集成指南](INTEGRATION.md)了解接入方式，或查看[评测报告](report/report.md)了解实验设置和限制。CI 徽章链接到实际工作流，测试数量随依赖和可用环境变化。
 
 ## 能力总览
 
@@ -222,7 +205,7 @@ docs/              # 下游 track 复用的沙箱接口 RFC
 ## 测试
 
 ```bash
-uv run pytest -q                        # 232 passed, 13 skipped
+uv run pytest -q
                                         #（skip = 本地无 docker daemon 的 docker 层用例
                                         # 与未下载数据的数据集评测——CI 上前者全量执行）
 ```
