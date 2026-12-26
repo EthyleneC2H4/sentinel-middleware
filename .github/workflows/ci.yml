@@ -1,14 +1,24 @@
-# Sentinel CI（PLAN M5 验收：Linux CI 上 docker 后端全量 Layer-A 绿）
-#
-# 关键点：ubuntu-latest 自带 docker daemon。测试对 requires: docker 的用例
-# 采用「无 daemon 则跳过」策略——本地合理，CI 上等于静默降级。因此先跑
-# `docker info` 作为门禁：daemon 缺失时 CI 直接红，而不是 Layer-A 少跑一半。
-name: ci
+# Full Docker checks run on code PRs and on explicit requests.
+name: Sentinel verification
 
 on:
-  push:
-    branches: [master, main]
   pull_request:
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+      - 'LICENSE*'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE*'
+      - 'report/**'
+      - 'perf-out/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   tests:
